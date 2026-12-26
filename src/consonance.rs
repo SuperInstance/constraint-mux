@@ -53,16 +53,21 @@ pub fn ratio_to_lattice(ratio: f64) -> LatticePoint {
         (8.0 / 5.0, 3, 0, -1),    // minor sixth
         (5.0 / 3.0, -1, -1, 1),   // major sixth
         (9.0 / 5.0, 0, 2, -1),    // minor seventh
-        (15.0 / 8.0, -3, 1, 1),   // major seventh
-        (2.0, 1, 0, 0),           // octave
+        (15.0 / 8.0, -3, 1, 1),
+        (2.0, 1, 0, 0), // octave   // major seventh
+                        // octave
     ];
 
-    // Normalize ratio to [1, 2] by shifting octaves
-    let mut r = ratio;
+    // Fold into (1, 2], keeping exact octaves; bad ratios count as unison.
+    let mut r = if ratio.is_finite() && ratio > 0.0 {
+        ratio
+    } else {
+        1.0
+    };
     while r > 2.0 {
         r /= 2.0;
     }
-    while r < 1.0 && r > 0.0 {
+    while r < 1.0 {
         r *= 2.0;
     }
 
@@ -77,10 +82,6 @@ pub fn ratio_to_lattice(ratio: f64) -> LatticePoint {
         }
     }
 
-    // Special case: normalized ratio very close to 1.0 means unison/octave
-    // This is correct — the lattice point (1,0,0) means "one octave up"
-    // but after normalization, 2.0 → 1.0 → unison point, which is fine
-    // for consonance scoring.
     best
 }
 
@@ -89,12 +90,21 @@ pub fn ratio_to_lattice(ratio: f64) -> LatticePoint {
 /// Returns a value in [0.0, 1.0] where 1.0 is maximally consonant (unison/octave)
 /// and 0.0 is maximally dissonant.
 pub fn consonance_score(freq1: f64, freq2: f64) -> f32 {
-    if freq1 <= 0.0 || freq2 <= 0.0 {
+    let usable = |f: f64| f.is_finite() && f > 0.0;
+    if !usable(freq1) || !usable(freq2) {
         return 0.0;
     }
 
-    let ratio = freq1 / freq2;
-    let lp = ratio_to_lattice(ratio);
+    // Higher over lower, so the order of the two does not matter.
+    let ratio = freq1.max(freq2) / freq1.min(freq2);
+    if !ratio.is_finite() {
+        return 0.0;
+    }
+    let mut lp = ratio_to_lattice(ratio);
+    // An octave is as consonant as a unison.
+    if lp == LatticePoint::new(1, 0, 0) {
+        lp = LatticePoint::zero();
+    }
     let distance = lp.distance(&LatticePoint::zero());
 
     // Map lattice distance to [0, 1] — lower distance = more consonant
@@ -105,7 +115,8 @@ pub fn consonance_score(freq1: f64, freq2: f64) -> f32 {
 
 /// Classify a frequency as a musical note name + octave.
 pub fn frequency_to_note(freq: f64) -> (String, u32) {
-    if freq <= 0.0 {
+    // Below MIDI note 12 the octave number would be negative.
+    if !(freq.is_finite() && freq >= 16.0) {
         return ("?".to_string(), 0);
     }
 
@@ -150,6 +161,7 @@ pub struct ConsonanceHeatmap {
 
 impl ConsonanceHeatmap {
     pub fn new(bins: usize, freq_min: f64, freq_max: f64) -> Self {
+        let bins = bins.clamp(1, 1024);
         let heatmap = vec![vec![0.0f32; bins]; bins];
         let counts = vec![vec![0u32; bins]; bins];
         Self {
@@ -162,7 +174,8 @@ impl ConsonanceHeatmap {
 
     /// Map a frequency to a bin index.
     pub fn freq_to_bin(&self, freq: f64) -> Option<usize> {
-        if freq < self.freq_range.0 || freq > self.freq_range.1 {
+        let (low, high) = self.freq_range;
+        if !(low < high && (low..=high).contains(&freq)) || self.bins == 0 {
             return None;
         }
         let ratio = (freq - self.freq_range.0) / (self.freq_range.1 - self.freq_range.0);

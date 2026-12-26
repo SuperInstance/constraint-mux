@@ -1,10 +1,8 @@
 //! constraint-mux — Serial port multiplexer with real-time consonance analysis.
 
-mod consonance;
-mod dashboard;
-mod multiplexer;
-mod protocol;
-mod websocket;
+#![allow(clippy::manual_is_multiple_of)]
+
+use constraint_mux::{consonance, dashboard, multiplexer, websocket};
 
 use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
@@ -33,7 +31,7 @@ enum Commands {
         /// Alias name
         #[arg(short, long)]
         alias: Option<String>,
-        /// Run in foreground
+        /// Accepted and ignored: it always runs in the foreground
         #[arg(short, long)]
         foreground: bool,
         /// WebSocket listen address
@@ -141,7 +139,10 @@ async fn run_daemon(
     }
 
     // Start WebSocket server
-    let ws_addr_parsed: SocketAddr = ws_addr.parse().expect("Invalid WS address");
+    let ws_addr_parsed: SocketAddr = ws_addr.parse().unwrap_or_else(|e| {
+        eprintln!("invalid WS address: {e}");
+        std::process::exit(2);
+    });
     let mux_ws = mux.clone();
     let alias_ws = alias.clone();
     let ws_handle = tokio::spawn(async move {
@@ -151,7 +152,10 @@ async fn run_daemon(
     });
 
     // Start dashboard HTTP server
-    let dash_addr_parsed: SocketAddr = dashboard_addr.parse().expect("Invalid dashboard address");
+    let dash_addr_parsed: SocketAddr = dashboard_addr.parse().unwrap_or_else(|e| {
+        eprintln!("invalid dashboard address: {e}");
+        std::process::exit(2);
+    });
     let mux_dash = mux.clone();
     let alias_dash = alias.clone();
     let dash_handle = tokio::spawn(async move {
@@ -194,6 +198,8 @@ async fn run_daemon(
         _ = dash_handle => tracing::warn!("Dashboard server exited"),
         _ = heatmap_handle => tracing::warn!("Heatmap updater exited"),
     }
+    // A server stopping is a failure.
+    std::process::exit(1);
 }
 
 /// Generate demo musical data for testing without hardware.

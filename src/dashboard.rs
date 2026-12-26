@@ -13,6 +13,9 @@ use std::sync::Arc;
 
 use crate::multiplexer::Multiplexer;
 use crate::protocol::MuxMessage;
+use crate::websocket::{origin_allowed, READ_ONLY};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
 
 /// The dashboard HTML — a single-page app with live WebSocket consonance visualization.
 fn dashboard_html(alias: &str) -> Html<String> {
@@ -235,9 +238,15 @@ async fn dashboard_index(State((_, alias)): State<(Arc<Multiplexer>, String)>) -
 
 async fn ws_handler(
     ws: WebSocketUpgrade,
+    headers: HeaderMap,
     State((mux, alias)): State<(Arc<Multiplexer>, String)>,
 ) -> axum::response::Response {
-    ws.on_upgrade(move |socket| handle_axum_ws(socket, mux, alias))
+    let header = |name| headers.get(name).map(|v| v.to_str().unwrap_or("?"));
+    if !origin_allowed(header("origin"), header("host")) {
+        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    }
+    ws.max_message_size(64 * 1024)
+        .on_upgrade(move |socket| handle_axum_ws(socket, mux, alias))
 }
 
 async fn handle_axum_ws(socket: WebSocket, mux: Arc<Multiplexer>, alias: String) {
@@ -263,6 +272,7 @@ async fn handle_axum_ws(socket: WebSocket, mux: Arc<Multiplexer>, alias: String)
 
     let mut output_rx = mux.subscribe_output();
     let mut consonance_rx = mux.subscribe_consonance();
+    let mut heatmap_tick = tokio::time::interval(std::time::Duration::from_secs(1));
 
     loop {
         tokio::select! {
@@ -299,9 +309,29 @@ async fn handle_axum_ws(socket: WebSocket, mux: Arc<Multiplexer>, alias: String)
                     Err(_) => break,
                 }
             }
+            _ = heatmap_tick.tick() => {
+                let data = mux.heatmap.lock().unwrap().normalized();
+                let msg = MuxMessage::HeatmapUpdate { data };
+                let json = serde_json::to_string(&msg).unwrap();
+                if sender.send(Message::Text(json.into())).await.is_err() {
+                    break;
+                }
+            }
             msg = receiver.next() => {
                 match msg {
-                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(Message::Text(text))) => {
+                        if matches!(
+                            serde_json::from_str(&text),
+                            Ok(MuxMessage::Input { .. } | MuxMessage::ConsonanceSubscribe { .. })
+                        ) {
+                            let msg = MuxMessage::Error { message: READ_ONLY.into() };
+                            let json = serde_json::to_string(&msg).unwrap();
+                            if sender.send(Message::Text(json.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }

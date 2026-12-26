@@ -48,7 +48,11 @@ impl ConsonanceMessage {
 
     /// Decode from binary.
     pub fn decode(data: &[u8]) -> Option<Self> {
-        bincode::deserialize(data).ok()
+        let msg: Self = bincode::deserialize(data).ok()?;
+        let valid = msg.frequency.is_finite()
+            && msg.frequency > 0.0
+            && (0.0..=1.0).contains(&msg.consonance);
+        valid.then_some(msg)
     }
 
     /// Encode with a 4-byte length prefix (for framing).
@@ -273,6 +277,7 @@ mod tests {
         };
         let framed = msg.encode_framed();
         let len = u32::from_be_bytes([framed[0], framed[1], framed[2], framed[3]]) as usize;
+        assert_eq!(len + 4, framed.len());
         let decoded = MuxMessage::decode(&framed[4..]).unwrap();
         assert_eq!(msg, decoded);
     }
