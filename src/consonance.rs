@@ -44,25 +44,30 @@ pub fn ratio_to_lattice(ratio: f64) -> LatticePoint {
     let candidates: &[(f64, i8, i8, i8)] = &[
         (1.0, 0, 0, 0),           // unison
         (16.0 / 15.0, -4, 1, -1), // minor second
-        (9.0 / 8.0, -3, 2, 0),   // major second
-        (6.0 / 5.0, 1, 1, -1),   // minor third
-        (5.0 / 4.0, -2, 0, 1),   // major third
-        (4.0 / 3.0, 2, -1, 0),   // perfect fourth
-        (45.0 / 32.0, -5, 2, 1), // tritone
-        (3.0 / 2.0, -1, 1, 0),   // perfect fifth
-        (8.0 / 5.0, 3, 0, -1),   // minor sixth
-        (5.0 / 3.0, -1, -1, 1),  // major sixth
-        (9.0 / 5.0, 0, 2, -1),   // minor seventh
-        (15.0 / 8.0, -3, 1, 1),  // major seventh
-        (2.0, 1, 0, 0),          // octave
+        (9.0 / 8.0, -3, 2, 0),    // major second
+        (6.0 / 5.0, 1, 1, -1),    // minor third
+        (5.0 / 4.0, -2, 0, 1),    // major third
+        (4.0 / 3.0, 2, -1, 0),    // perfect fourth
+        (45.0 / 32.0, -5, 2, 1),  // tritone
+        (3.0 / 2.0, -1, 1, 0),    // perfect fifth
+        (8.0 / 5.0, 3, 0, -1),    // minor sixth
+        (5.0 / 3.0, -1, -1, 1),   // major sixth
+        (9.0 / 5.0, 0, 2, -1),    // minor seventh
+        (15.0 / 8.0, -3, 1, 1),
+        (2.0, 1, 0, 0), // octave   // major seventh
+                        // octave
     ];
 
-    // Normalize ratio to [1, 2] by shifting octaves
-    let mut r = ratio;
+    // Fold into (1, 2], keeping exact octaves; bad ratios count as unison.
+    let mut r = if ratio.is_finite() && ratio > 0.0 {
+        ratio
+    } else {
+        1.0
+    };
     while r > 2.0 {
         r /= 2.0;
     }
-    while r < 1.0 && r > 0.0 {
+    while r < 1.0 {
         r *= 2.0;
     }
 
@@ -77,10 +82,6 @@ pub fn ratio_to_lattice(ratio: f64) -> LatticePoint {
         }
     }
 
-    // Special case: normalized ratio very close to 1.0 means unison/octave
-    // This is correct — the lattice point (1,0,0) means "one octave up"
-    // but after normalization, 2.0 → 1.0 → unison point, which is fine
-    // for consonance scoring.
     best
 }
 
@@ -89,12 +90,21 @@ pub fn ratio_to_lattice(ratio: f64) -> LatticePoint {
 /// Returns a value in [0.0, 1.0] where 1.0 is maximally consonant (unison/octave)
 /// and 0.0 is maximally dissonant.
 pub fn consonance_score(freq1: f64, freq2: f64) -> f32 {
-    if freq1 <= 0.0 || freq2 <= 0.0 {
+    let usable = |f: f64| f.is_finite() && f > 0.0;
+    if !usable(freq1) || !usable(freq2) {
         return 0.0;
     }
 
-    let ratio = freq1 / freq2;
-    let lp = ratio_to_lattice(ratio);
+    // Higher over lower, so the order of the two does not matter.
+    let ratio = freq1.max(freq2) / freq1.min(freq2);
+    if !ratio.is_finite() {
+        return 0.0;
+    }
+    let mut lp = ratio_to_lattice(ratio);
+    // An octave is as consonant as a unison.
+    if lp == LatticePoint::new(1, 0, 0) {
+        lp = LatticePoint::zero();
+    }
     let distance = lp.distance(&LatticePoint::zero());
 
     // Map lattice distance to [0, 1] — lower distance = more consonant
@@ -105,11 +115,14 @@ pub fn consonance_score(freq1: f64, freq2: f64) -> f32 {
 
 /// Classify a frequency as a musical note name + octave.
 pub fn frequency_to_note(freq: f64) -> (String, u32) {
-    if freq <= 0.0 {
+    // Below MIDI note 12 the octave number would be negative.
+    if !(freq.is_finite() && freq >= 16.0) {
         return ("?".to_string(), 0);
     }
 
-    let note_names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    let note_names = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
     let semitones = 12.0 * (freq / 440.0).log2();
     let midi = (semitones + 69.0).round() as i32;
     let note_index = ((midi % 12 + 12) % 12) as usize;
@@ -148,6 +161,7 @@ pub struct ConsonanceHeatmap {
 
 impl ConsonanceHeatmap {
     pub fn new(bins: usize, freq_min: f64, freq_max: f64) -> Self {
+        let bins = bins.clamp(1, 1024);
         let heatmap = vec![vec![0.0f32; bins]; bins];
         let counts = vec![vec![0u32; bins]; bins];
         Self {
@@ -160,7 +174,8 @@ impl ConsonanceHeatmap {
 
     /// Map a frequency to a bin index.
     pub fn freq_to_bin(&self, freq: f64) -> Option<usize> {
-        if freq < self.freq_range.0 || freq > self.freq_range.1 {
+        let (low, high) = self.freq_range;
+        if !(low < high && (low..=high).contains(&freq)) || self.bins == 0 {
             return None;
         }
         let ratio = (freq - self.freq_range.0) / (self.freq_range.1 - self.freq_range.0);
@@ -297,7 +312,11 @@ mod tests {
 
         let norm = hm.normalized();
         // Unison bin should have highest consonance
-        let max = norm.iter().flat_map(|r| r.iter()).copied().fold(0.0f32, f32::max);
+        let max = norm
+            .iter()
+            .flat_map(|r| r.iter())
+            .copied()
+            .fold(0.0f32, f32::max);
         assert!((max - 1.0).abs() < 0.01);
     }
 
@@ -334,7 +353,10 @@ mod tests {
     fn test_consonance_perfect_fourth() {
         // 4/3 ratio — should be reasonably consonant (score > 0.3)
         let score = consonance_score(440.0, 440.0 * 4.0 / 3.0);
-        assert!(score > 0.3, "perfect fourth should have some consonance: {score}");
+        assert!(
+            score > 0.3,
+            "perfect fourth should have some consonance: {score}"
+        );
     }
 
     #[test]
@@ -441,8 +463,10 @@ mod tests {
         // Heatmap should be symmetric
         for i in 0..10 {
             for j in 0..10 {
-                assert!((hm.heatmap[i][j] - hm.heatmap[j][i]).abs() < 1e-6,
-                    "heatmap not symmetric at [{i}][{j}]");
+                assert!(
+                    (hm.heatmap[i][j] - hm.heatmap[j][i]).abs() < 1e-6,
+                    "heatmap not symmetric at [{i}][{j}]"
+                );
             }
         }
     }
@@ -477,6 +501,9 @@ mod tests {
                 break;
             }
         }
-        assert!(found_nonzero, "expected some non-zero heatmap entries after recording");
+        assert!(
+            found_nonzero,
+            "expected some non-zero heatmap entries after recording"
+        );
     }
 }

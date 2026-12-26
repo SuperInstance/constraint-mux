@@ -1,12 +1,41 @@
 //! WebSocket bridge — exposes serial data and consonance events via WebSocket.
 
-use std::sync::Arc;
-use futures_util::{SinkExt, StreamExt};
-use tokio_tungstenite::{accept_async, tungstenite::Message};
 use base64::Engine;
+use futures_util::{SinkExt, StreamExt};
+use std::sync::Arc;
+use tokio_tungstenite::accept_hdr_async_with_config;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::Message;
 
 use crate::multiplexer::Multiplexer;
 use crate::protocol::MuxMessage;
+
+/// Browser pages may connect only from this machine, or from the same IP
+/// address that the request names. Programs that send no Origin are accepted.
+pub fn origin_allowed(origin: Option<&str>, host: Option<&str>) -> bool {
+    let Some(origin) = origin else {
+        return true;
+    };
+    let Some((_, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    let name = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    if name == "localhost" {
+        return true;
+    }
+    match name.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback() || host == Some(authority),
+        Err(_) => false,
+    }
+}
+
+/// The answer to a client message: this bridge only reads the serial port.
+pub(crate) const READ_ONLY: &str = "not supported: this bridge is read-only";
 
 /// Handle a single WebSocket client connection.
 pub async fn handle_ws_client(
@@ -85,8 +114,15 @@ pub async fn handle_ws_client(
             msg = ws_receiver.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        if let Ok(MuxMessage::Input { data: _ }) = serde_json::from_str(&text) {
-                            tracing::debug!("WS client sent data");
+                        if matches!(
+                            serde_json::from_str(&text),
+                            Ok(MuxMessage::Input { .. } | MuxMessage::ConsonanceSubscribe { .. })
+                        ) {
+                            let msg = MuxMessage::Error { message: READ_ONLY.into() };
+                            let json = serde_json::to_string(&msg).unwrap();
+                            if ws_sender.send(Message::Text(json)).await.is_err() {
+                                break;
+                            }
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
@@ -101,7 +137,11 @@ pub async fn handle_ws_client(
 }
 
 /// Start the WebSocket server.
-pub async fn serve(mux: Arc<Multiplexer>, addr: std::net::SocketAddr, alias: String) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn serve(
+    mux: Arc<Multiplexer>,
+    addr: std::net::SocketAddr,
+    alias: String,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("WebSocket server listening on ws://{}", addr);
 
@@ -111,7 +151,28 @@ pub async fn serve(mux: Arc<Multiplexer>, addr: std::net::SocketAddr, alias: Str
         tracing::info!("WebSocket connection from {}", peer);
 
         tokio::spawn(async move {
-            match accept_async(stream).await {
+            // The error type is set by tungstenite.
+            #[allow(clippy::result_large_err)]
+            let check = |request: &Request, response: Response| {
+                let header = |name| {
+                    request
+                        .headers()
+                        .get(name)
+                        .map(|v| v.to_str().unwrap_or("?"))
+                };
+                if origin_allowed(header("origin"), header("host")) {
+                    return Ok(response);
+                }
+                let mut refused = ErrorResponse::new(Some("origin not allowed".into()));
+                *refused.status_mut() = StatusCode::FORBIDDEN;
+                Err(refused)
+            };
+            let limits = WebSocketConfig {
+                max_message_size: Some(64 * 1024),
+                max_frame_size: Some(64 * 1024),
+                ..Default::default()
+            };
+            match accept_hdr_async_with_config(stream, check, Some(limits)).await {
                 Ok(ws_stream) => {
                     handle_ws_client(ws_stream, mux, alias).await;
                 }

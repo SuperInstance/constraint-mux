@@ -24,6 +24,95 @@ pub struct Multiplexer {
     last_freq: std::sync::Mutex<f64>,
     /// History log lines.
     pub history: std::sync::Mutex<Vec<String>>,
+    /// Bytes not yet forming a whole line or message.
+    input: std::sync::Mutex<Input>,
+}
+
+/// Longer lines are dropped.
+const MAX_LINE: usize = 4096;
+
+#[derive(Default)]
+struct Input {
+    pending: Vec<u8>,
+    skipping: bool,
+}
+
+enum Item {
+    Line(String),
+    Note(u8, u8),
+    Message(ConsonanceMessage),
+}
+
+impl Input {
+    /// Takes the next complete item off the stream. Binary frames and MIDI are
+    /// recognised only where a line would start.
+    fn next(&mut self) -> Option<Item> {
+        loop {
+            let first = *self.pending.first()?;
+            if !self.skipping && first == 0 {
+                // A framed ConsonanceMessage is always 24 bytes long.
+                let n = self.pending.len().min(4);
+                if self.pending[..n] == [0, 0, 0, 24][..n] {
+                    if self.pending.len() < 28 {
+                        return None;
+                    }
+                    let msg = ConsonanceMessage::decode(&self.pending[4..28]);
+                    self.pending.drain(..28);
+                    match msg {
+                        Some(m) => return Some(Item::Message(m)),
+                        None => continue,
+                    }
+                }
+                self.pending.remove(0);
+                continue;
+            }
+            if !self.skipping && first >= 0x80 {
+                let data = match first {
+                    0xC0..=0xDF => 1,
+                    0x80..=0xEF => 2,
+                    _ => 0,
+                };
+                // 0xC0..=0xEF also start UTF-8 text, where the next byte is high.
+                let second = self.pending.get(1);
+                if first >= 0xC0 && second.is_none() {
+                    return None;
+                }
+                if first < 0xC0 || second.is_some_and(|&b| b < 0x80) {
+                    let have = self.pending[1..]
+                        .iter()
+                        .take(data)
+                        .take_while(|&&b| b < 0x80)
+                        .count();
+                    if have < data && 1 + have == self.pending.len() {
+                        return None;
+                    }
+                    let message: Vec<u8> = self.pending.drain(..1 + have).collect();
+                    if have == 2 && first & 0xF0 == 0x90 && message[2] > 0 {
+                        return Some(Item::Note(first & 0x0F, message[1]));
+                    }
+                    continue;
+                }
+            }
+            match self.pending.iter().position(|&b| b == b'\n') {
+                Some(end) => {
+                    let line: Vec<u8> = self.pending.drain(..=end).collect();
+                    if std::mem::take(&mut self.skipping) || end > MAX_LINE {
+                        tracing::warn!("dropped an over-long serial line");
+                        continue;
+                    }
+                    let text = String::from_utf8_lossy(&line);
+                    return Some(Item::Line(text.trim_end().to_string()));
+                }
+                None => {
+                    if self.pending.len() > MAX_LINE {
+                        self.pending.clear();
+                        self.skipping = true;
+                    }
+                    return None;
+                }
+            }
+        }
+    }
 }
 
 impl Multiplexer {
@@ -42,6 +131,7 @@ impl Multiplexer {
             client_count: std::sync::atomic::AtomicUsize::new(0),
             last_freq: std::sync::Mutex::new(0.0),
             history: std::sync::Mutex::new(Vec::new()),
+            input: std::sync::Mutex::new(Input::default()),
         }
     }
 
@@ -60,64 +150,48 @@ impl Multiplexer {
         // Fan out raw data
         let _ = self.output_tx.send(data.to_vec());
 
-        // Try to detect frequency data in the stream
-        self.try_detect_frequencies(data);
-
-        // Log line-based output
-        let text = String::from_utf8_lossy(data);
-        let mut history = self.history.lock().unwrap();
-        for line in text.lines() {
-            if !line.is_empty() {
-                let ts = chrono::Local::now().format("[%Y-%m-%d %H:%M:%S]").to_string();
-                history.push(format!("{} {}", ts, line));
-                if history.len() > 5000 {
-                    let drain = history.len() - 5000;
-                    history.drain(..drain);
+        let mut input = self.input.lock().unwrap();
+        // Take the data in pieces so that the buffer stays small.
+        for piece in data.chunks(MAX_LINE) {
+            input.pending.extend_from_slice(piece);
+            while let Some(item) = input.next() {
+                match item {
+                    Item::Message(msg) => {
+                        let _ = self.consonance_tx.send(msg);
+                    }
+                    Item::Note(channel, note) => {
+                        let freq = 440.0 * 2.0_f64.powf((f64::from(note) - 69.0) / 12.0);
+                        self.emit_frequency(freq, channel);
+                    }
+                    Item::Line(line) => self.take_line(&line),
                 }
             }
         }
     }
 
-    /// Try to extract frequencies from serial data and compute consonance.
-    fn try_detect_frequencies(&self, data: &[u8]) {
-        // Check for binary Consonance Protocol
-        if data.len() >= 5 {
-            let len = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
-            if len > 0 && len <= data.len() - 4 && len < 1024 {
-                if let Some(msg) = ConsonanceMessage::decode(&data[4..4 + len]) {
-                    let _ = self.consonance_tx.send(msg);
-                    return;
-                }
+    /// Log a line and read a frequency from `F:<hz>` or `NOTE:<name>:<hz>`.
+    fn take_line(&self, line: &str) {
+        if line.is_empty() {
+            return;
+        }
+        {
+            let mut history = self.history.lock().unwrap();
+            let ts = chrono::Local::now().format("[%Y-%m-%d %H:%M:%S]");
+            history.push(format!("{ts} {line}"));
+            if history.len() > 5000 {
+                let drain = history.len() - 5000;
+                history.drain(..drain);
             }
         }
-
-        // Check for text frequency format
-        let text = String::from_utf8_lossy(data);
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("F:") {
-                if let Ok(freq) = rest.parse::<f64>() {
-                    self.emit_frequency(freq, 0);
-                }
-            } else if let Some(rest) = trimmed.strip_prefix("NOTE:") {
-                let parts: Vec<&str> = rest.split(':').collect();
-                if parts.len() >= 2 {
-                    if let Ok(freq) = parts[1].parse::<f64>() {
-                        self.emit_frequency(freq, 0);
-                    }
-                }
-            }
-        }
-
-        // Check for MIDI-like 3-byte messages
-        if data.len() >= 3 {
-            let status = data[0];
-            if status >= 0x80 && status < 0xF0 {
-                let channel = (status & 0x0F) as u8;
-                let note = data[1];
-                let _velocity = data[2];
-                let freq = 440.0 * 2.0_f64.powf((note as f64 - 69.0) / 12.0);
-                self.emit_frequency(freq, channel);
+        let trimmed = line.trim();
+        let number = trimmed.strip_prefix("F:").or_else(|| {
+            trimmed
+                .strip_prefix("NOTE:")
+                .and_then(|rest| rest.split(':').nth(1))
+        });
+        if let Some(Ok(freq)) = number.map(str::parse::<f64>) {
+            if freq > 0.0 && freq <= 1e6 {
+                self.emit_frequency(freq, 0);
             }
         }
     }
@@ -166,12 +240,24 @@ impl Multiplexer {
 
     /// Increment client count.
     pub fn add_client(&self) {
-        self.client_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.client_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Decrement client count.
     pub fn remove_client(&self) {
-        self.client_count.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        let mut n = self.client_count.load(relaxed);
+        // Never below zero.
+        while n > 0 {
+            match self
+                .client_count
+                .compare_exchange_weak(n, n - 1, relaxed, relaxed)
+            {
+                Ok(_) => break,
+                Err(now) => n = now,
+            }
+        }
     }
 
     /// Get client count.
@@ -181,10 +267,15 @@ impl Multiplexer {
 }
 
 /// Serial reader task — reads from serial port and feeds the multiplexer.
-pub async fn serial_reader(mux: Arc<Multiplexer>, device: String, baud: u32) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn serial_reader(
+    mux: Arc<Multiplexer>,
+    device: String,
+    baud: u32,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use tokio_serial::SerialPortBuilderExt;
     let mut serial = tokio_serial::new(&device, baud).open_native_async()?;
     let mut buf = [0u8; 4096];
+    let mut failures = 0;
 
     tracing::info!("Serial reader started: {} @ {}", device, baud);
 
@@ -195,10 +286,15 @@ pub async fn serial_reader(mux: Arc<Multiplexer>, device: String, baud: u32) -> 
                 break;
             }
             Ok(n) => {
+                failures = 0;
                 mux.process_serial_data(&buf[..n]);
             }
             Err(e) => {
                 tracing::error!("Serial read error: {}", e);
+                failures += 1;
+                if failures >= 50 {
+                    return Err(e.into());
+                }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
         }
@@ -328,7 +424,11 @@ mod tests {
             mux.process_serial_data(data.as_bytes());
         }
         let history = mux.get_history();
-        assert!(history.len() <= 5000, "history should be capped at 5000, got {}", history.len());
+        assert!(
+            history.len() <= 5000,
+            "history should be capped at 5000, got {}",
+            history.len()
+        );
     }
 
     #[test]
@@ -339,7 +439,11 @@ mod tests {
 
         let hm = mux.heatmap.lock().unwrap();
         let norm = hm.normalized();
-        let max = norm.iter().flat_map(|r| r.iter()).copied().fold(0.0f32, f32::max);
+        let max = norm
+            .iter()
+            .flat_map(|r| r.iter())
+            .copied()
+            .fold(0.0f32, f32::max);
         assert!((max - 1.0).abs() < 0.01, "max should be ~1.0, got {max}");
     }
 
@@ -368,7 +472,11 @@ mod tests {
         // Second note — perfect fifth, should be consonant
         mux.process_serial_data(b"F:660.0\n");
         let msg2 = rx.try_recv().unwrap();
-        assert!(msg2.consonance > 0.0, "fifth should have positive consonance: {}", msg2.consonance);
+        assert!(
+            msg2.consonance > 0.0,
+            "fifth should have positive consonance: {}",
+            msg2.consonance
+        );
     }
 
     #[test]
@@ -384,7 +492,7 @@ mod tests {
     fn test_client_count_wraps() {
         let mux = Arc::new(Multiplexer::new("test".to_string(), None, 115200));
         mux.remove_client(); // remove without add — wraps (usize behavior)
-        // Just verify it doesn't panic
+                             // Just verify it doesn't panic
     }
 
     #[test]

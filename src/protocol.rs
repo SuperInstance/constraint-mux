@@ -23,7 +23,13 @@ pub struct ConsonanceMessage {
 }
 
 impl ConsonanceMessage {
-    pub fn new(timestamp_ns: u64, frequency: f64, lattice: LatticePoint, consonance: f32, voice_id: u8) -> Self {
+    pub fn new(
+        timestamp_ns: u64,
+        frequency: f64,
+        lattice: LatticePoint,
+        consonance: f32,
+        voice_id: u8,
+    ) -> Self {
         Self {
             timestamp_ns,
             frequency,
@@ -42,7 +48,11 @@ impl ConsonanceMessage {
 
     /// Decode from binary.
     pub fn decode(data: &[u8]) -> Option<Self> {
-        bincode::deserialize(data).ok()
+        let msg: Self = bincode::deserialize(data).ok()?;
+        let valid = msg.frequency.is_finite()
+            && msg.frequency > 0.0
+            && (0.0..=1.0).contains(&msg.consonance);
+        valid.then_some(msg)
     }
 
     /// Encode with a 4-byte length prefix (for framing).
@@ -129,13 +139,7 @@ mod tests {
 
     #[test]
     fn test_consonance_message_roundtrip() {
-        let msg = ConsonanceMessage::new(
-            1234567890,
-            440.0,
-            LatticePoint::new(0, 0, 0),
-            1.0,
-            1,
-        );
+        let msg = ConsonanceMessage::new(1234567890, 440.0, LatticePoint::new(0, 0, 0), 1.0, 1);
         let encoded = msg.encode();
         let decoded = ConsonanceMessage::decode(&encoded).unwrap();
         assert_eq!(msg, decoded);
@@ -143,13 +147,7 @@ mod tests {
 
     #[test]
     fn test_consonance_message_framed() {
-        let msg = ConsonanceMessage::new(
-            999,
-            261.63,
-            LatticePoint::new(-2, 0, 1),
-            0.85,
-            2,
-        );
+        let msg = ConsonanceMessage::new(999, 261.63, LatticePoint::new(-2, 0, 1), 0.85, 2);
         let framed = msg.encode_framed();
         // First 4 bytes are length
         let len = u32::from_be_bytes([framed[0], framed[1], framed[2], framed[3]]) as usize;
@@ -162,15 +160,21 @@ mod tests {
     fn test_mux_message_json_roundtrip() {
         let msgs = vec![
             MuxMessage::Hello,
-            MuxMessage::Input { data: base64::engine::general_purpose::STANDARD.encode(b"hello") },
+            MuxMessage::Input {
+                data: base64::engine::general_purpose::STANDARD.encode(b"hello"),
+            },
             MuxMessage::HelloAck {
                 alias: "synth".to_string(),
                 device: Some("/dev/ttyUSB0".to_string()),
                 baud: 115200,
                 transport: "serial".to_string(),
             },
-            MuxMessage::Output { data: "AQID".to_string() },
-            MuxMessage::Error { message: "test".to_string() },
+            MuxMessage::Output {
+                data: "AQID".to_string(),
+            },
+            MuxMessage::Error {
+                message: "test".to_string(),
+            },
         ];
         for msg in msgs {
             let json = serde_json::to_vec(&msg).unwrap();
@@ -181,13 +185,7 @@ mod tests {
 
     #[test]
     fn test_consonance_message_to_event() {
-        let msg = ConsonanceMessage::new(
-            12345,
-            440.0,
-            LatticePoint::new(-1, 1, 0),
-            0.95,
-            3,
-        );
+        let msg = ConsonanceMessage::new(12345, 440.0, LatticePoint::new(-1, 1, 0), 0.95, 3);
         let evt = msg.to_event();
         assert_eq!(evt.timestamp_ns, 12345);
         assert!((evt.frequency - 440.0).abs() < 1e-10);
@@ -274,9 +272,12 @@ mod tests {
 
     #[test]
     fn test_mux_message_framed() {
-        let msg = MuxMessage::ConsonanceSubscribe { min_score: Some(0.5) };
+        let msg = MuxMessage::ConsonanceSubscribe {
+            min_score: Some(0.5),
+        };
         let framed = msg.encode_framed();
         let len = u32::from_be_bytes([framed[0], framed[1], framed[2], framed[3]]) as usize;
+        assert_eq!(len + 4, framed.len());
         let decoded = MuxMessage::decode(&framed[4..]).unwrap();
         assert_eq!(msg, decoded);
     }
