@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- The lattice points of the minor second (16/15) and major sixth (5/3) are now those ratios; the major sixth score changes with it.
+- A dashboard client that falls behind misses messages instead of being disconnected.
+
 ## 0.3.0
 
 - Serial data is read as a stream: lines and messages split between reads are put back together.

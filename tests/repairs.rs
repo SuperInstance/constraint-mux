@@ -60,3 +60,64 @@ fn pages_from_other_sites_are_refused() {
     ));
     assert!(!origin_allowed(Some("null"), host));
 }
+
+#[test]
+fn each_just_interval_maps_to_its_own_lattice_point() {
+    for (p, q) in [
+        (1, 1),
+        (16, 15),
+        (9, 8),
+        (6, 5),
+        (5, 4),
+        (4, 3),
+        (45, 32),
+        (3, 2),
+        (8, 5),
+        (5, 3),
+        (9, 5),
+        (15, 8),
+        (2, 1),
+    ] {
+        let ratio = f64::from(p) / f64::from(q);
+        let point = constraint_mux::consonance::ratio_to_lattice(ratio);
+        assert!(
+            (point.ratio() - ratio).abs() < 1e-12,
+            "{p}/{q} gave {}",
+            point.ratio()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_dashboard_client_that_falls_behind_stays_connected() {
+    use constraint_mux::{dashboard::build_router, multiplexer::Multiplexer};
+    use futures_util::StreamExt;
+    use std::{sync::Arc, time::Duration};
+
+    let mux = Arc::new(Multiplexer::new("t".into(), None, 115200));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let app = build_router(mux.clone(), "t".into());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut client, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    // The server has subscribed once the client count goes up.
+    while mux.client_count() == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Nothing yields here, so the server cannot keep up with these.
+    for _ in 0..1000 {
+        mux.process_serial_data(b"x\n");
+    }
+    mux.process_serial_data(b"last\n");
+    // base64 of "last\n"
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let message = client.next().await.expect("closed").expect("closed");
+            if message.to_text().unwrap().contains("bGFzdAo=") {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("no output after falling behind");
+}

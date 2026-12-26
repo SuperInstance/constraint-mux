@@ -43,7 +43,7 @@ pub fn ratio_to_lattice(ratio: f64) -> LatticePoint {
     // (ratio_numerator/denominator, a, b, c) where ratio = 2^a * 3^b * 5^c
     let candidates: &[(f64, i8, i8, i8)] = &[
         (1.0, 0, 0, 0),           // unison
-        (16.0 / 15.0, -4, 1, -1), // minor second
+        (16.0 / 15.0, 4, -1, -1), // minor second
         (9.0 / 8.0, -3, 2, 0),    // major second
         (6.0 / 5.0, 1, 1, -1),    // minor third
         (5.0 / 4.0, -2, 0, 1),    // major third
@@ -51,11 +51,10 @@ pub fn ratio_to_lattice(ratio: f64) -> LatticePoint {
         (45.0 / 32.0, -5, 2, 1),  // tritone
         (3.0 / 2.0, -1, 1, 0),    // perfect fifth
         (8.0 / 5.0, 3, 0, -1),    // minor sixth
-        (5.0 / 3.0, -1, -1, 1),   // major sixth
+        (5.0 / 3.0, 0, -1, 1),    // major sixth
         (9.0 / 5.0, 0, 2, -1),    // minor seventh
-        (15.0 / 8.0, -3, 1, 1),
-        (2.0, 1, 0, 0), // octave   // major seventh
-                        // octave
+        (15.0 / 8.0, -3, 1, 1),   // major seventh
+        (2.0, 1, 0, 0),           // octave
     ];
 
     // Fold into (1, 2], keeping exact octaves; bad ratios count as unison.
