@@ -1,22 +1,23 @@
 //! Dashboard — serves a browser-based HTML dashboard for live consonance visualization.
 
-use std::sync::Arc;
 use axum::{
+    extract::ws::{Message, WebSocket, WebSocketUpgrade},
     extract::State,
     response::Html,
     routing::get,
     Router,
-    extract::ws::{WebSocket, WebSocketUpgrade, Message},
 };
-use futures_util::{SinkExt, StreamExt};
 use base64::Engine;
+use futures_util::{SinkExt, StreamExt};
+use std::sync::Arc;
 
 use crate::multiplexer::Multiplexer;
 use crate::protocol::MuxMessage;
 
 /// The dashboard HTML — a single-page app with live WebSocket consonance visualization.
 fn dashboard_html(alias: &str) -> Html<String> {
-    Html(format!(r##"<!DOCTYPE html>
+    Html(format!(
+        r##"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -214,7 +215,10 @@ ws.onclose = function() {{
 }};
 </script>
 </body>
-</html>"##, alias = alias, HM_SIZE = 24))
+</html>"##,
+        alias = alias,
+        HM_SIZE = 24
+    ))
 }
 
 /// Build the axum router for the dashboard + WebSocket.

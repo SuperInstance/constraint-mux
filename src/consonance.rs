@@ -44,17 +44,17 @@ pub fn ratio_to_lattice(ratio: f64) -> LatticePoint {
     let candidates: &[(f64, i8, i8, i8)] = &[
         (1.0, 0, 0, 0),           // unison
         (16.0 / 15.0, -4, 1, -1), // minor second
-        (9.0 / 8.0, -3, 2, 0),   // major second
-        (6.0 / 5.0, 1, 1, -1),   // minor third
-        (5.0 / 4.0, -2, 0, 1),   // major third
-        (4.0 / 3.0, 2, -1, 0),   // perfect fourth
-        (45.0 / 32.0, -5, 2, 1), // tritone
-        (3.0 / 2.0, -1, 1, 0),   // perfect fifth
-        (8.0 / 5.0, 3, 0, -1),   // minor sixth
-        (5.0 / 3.0, -1, -1, 1),  // major sixth
-        (9.0 / 5.0, 0, 2, -1),   // minor seventh
-        (15.0 / 8.0, -3, 1, 1),  // major seventh
-        (2.0, 1, 0, 0),          // octave
+        (9.0 / 8.0, -3, 2, 0),    // major second
+        (6.0 / 5.0, 1, 1, -1),    // minor third
+        (5.0 / 4.0, -2, 0, 1),    // major third
+        (4.0 / 3.0, 2, -1, 0),    // perfect fourth
+        (45.0 / 32.0, -5, 2, 1),  // tritone
+        (3.0 / 2.0, -1, 1, 0),    // perfect fifth
+        (8.0 / 5.0, 3, 0, -1),    // minor sixth
+        (5.0 / 3.0, -1, -1, 1),   // major sixth
+        (9.0 / 5.0, 0, 2, -1),    // minor seventh
+        (15.0 / 8.0, -3, 1, 1),   // major seventh
+        (2.0, 1, 0, 0),           // octave
     ];
 
     // Normalize ratio to [1, 2] by shifting octaves
@@ -109,7 +109,9 @@ pub fn frequency_to_note(freq: f64) -> (String, u32) {
         return ("?".to_string(), 0);
     }
 
-    let note_names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    let note_names = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
     let semitones = 12.0 * (freq / 440.0).log2();
     let midi = (semitones + 69.0).round() as i32;
     let note_index = ((midi % 12 + 12) % 12) as usize;
@@ -297,7 +299,11 @@ mod tests {
 
         let norm = hm.normalized();
         // Unison bin should have highest consonance
-        let max = norm.iter().flat_map(|r| r.iter()).copied().fold(0.0f32, f32::max);
+        let max = norm
+            .iter()
+            .flat_map(|r| r.iter())
+            .copied()
+            .fold(0.0f32, f32::max);
         assert!((max - 1.0).abs() < 0.01);
     }
 
@@ -334,7 +340,10 @@ mod tests {
     fn test_consonance_perfect_fourth() {
         // 4/3 ratio — should be reasonably consonant (score > 0.3)
         let score = consonance_score(440.0, 440.0 * 4.0 / 3.0);
-        assert!(score > 0.3, "perfect fourth should have some consonance: {score}");
+        assert!(
+            score > 0.3,
+            "perfect fourth should have some consonance: {score}"
+        );
     }
 
     #[test]
@@ -441,8 +450,10 @@ mod tests {
         // Heatmap should be symmetric
         for i in 0..10 {
             for j in 0..10 {
-                assert!((hm.heatmap[i][j] - hm.heatmap[j][i]).abs() < 1e-6,
-                    "heatmap not symmetric at [{i}][{j}]");
+                assert!(
+                    (hm.heatmap[i][j] - hm.heatmap[j][i]).abs() < 1e-6,
+                    "heatmap not symmetric at [{i}][{j}]"
+                );
             }
         }
     }
@@ -477,6 +488,9 @@ mod tests {
                 break;
             }
         }
-        assert!(found_nonzero, "expected some non-zero heatmap entries after recording");
+        assert!(
+            found_nonzero,
+            "expected some non-zero heatmap entries after recording"
+        );
     }
 }

@@ -6,12 +6,16 @@ mod multiplexer;
 mod protocol;
 mod websocket;
 
+use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "constraint-mux", version, about = "Serial multiplexer with real-time consonance analysis")]
+#[command(
+    name = "constraint-mux",
+    version,
+    about = "Serial multiplexer with real-time consonance analysis"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -73,14 +77,16 @@ async fn main() {
             ws_addr,
             dashboard_addr,
         } => {
-            let alias = alias.or_else(|| {
-                device.as_ref().map(|d| {
-                    std::path::Path::new(d)
-                        .file_name()
-                        .map(|f| f.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "serial".to_string())
+            let alias = alias
+                .or_else(|| {
+                    device.as_ref().map(|d| {
+                        std::path::Path::new(d)
+                            .file_name()
+                            .map(|f| f.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "serial".to_string())
+                    })
                 })
-            }).unwrap_or_else(|| "serial".to_string());
+                .unwrap_or_else(|| "serial".to_string());
 
             run_daemon(device, baud, alias, ws_addr, dashboard_addr, false).await;
         }
@@ -108,7 +114,12 @@ async fn run_daemon(
         baud,
     ));
 
-    tracing::info!("constraint-mux starting: alias={}, device={:?}, baud={}", alias, device, baud);
+    tracing::info!(
+        "constraint-mux starting: alias={}, device={:?}, baud={}",
+        alias,
+        device,
+        baud
+    );
 
     // Start serial reader if device specified
     if let Some(ref dev) = device {
@@ -158,7 +169,12 @@ async fn run_daemon(
         }
     });
 
-    tracing::info!("♪ constraint-mux ready: {} — ws://{} | http://{}", alias, ws_addr, dashboard_addr);
+    tracing::info!(
+        "♪ constraint-mux ready: {} — ws://{} | http://{}",
+        alias,
+        ws_addr,
+        dashboard_addr
+    );
 
     // Periodically log heatmap state
     let mux_hm = mux.clone();
@@ -182,7 +198,7 @@ async fn run_daemon(
 
 /// Generate demo musical data for testing without hardware.
 async fn demo_data_generator(mux: Arc<multiplexer::Multiplexer>) {
-    use consonance::{frequency_to_note, ratio_to_lattice, consonance_score};
+    use consonance::{consonance_score, frequency_to_note, ratio_to_lattice};
 
     tracing::info!("Demo mode: generating simulated musical data");
 
@@ -221,8 +237,12 @@ async fn demo_data_generator(mux: Arc<multiplexer::Multiplexer>) {
         tracing::debug!(
             "Demo: {} {}{:.0} ({:.1} Hz) lattice=({},{},{}) consonance={:.2}",
             if note_idx % 8 == 0 { "♪" } else { "♩" },
-            note_name, octave, freq,
-            lattice.a, lattice.b, lattice.c,
+            note_name,
+            octave,
+            freq,
+            lattice.a,
+            lattice.b,
+            lattice.c,
             consonance
         );
 

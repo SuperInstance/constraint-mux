@@ -1,9 +1,9 @@
 //! WebSocket bridge — exposes serial data and consonance events via WebSocket.
 
-use std::sync::Arc;
-use futures_util::{SinkExt, StreamExt};
-use tokio_tungstenite::{accept_async, tungstenite::Message};
 use base64::Engine;
+use futures_util::{SinkExt, StreamExt};
+use std::sync::Arc;
+use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use crate::multiplexer::Multiplexer;
 use crate::protocol::MuxMessage;
@@ -101,7 +101,11 @@ pub async fn handle_ws_client(
 }
 
 /// Start the WebSocket server.
-pub async fn serve(mux: Arc<Multiplexer>, addr: std::net::SocketAddr, alias: String) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn serve(
+    mux: Arc<Multiplexer>,
+    addr: std::net::SocketAddr,
+    alias: String,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("WebSocket server listening on ws://{}", addr);
 

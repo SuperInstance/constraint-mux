@@ -68,7 +68,9 @@ impl Multiplexer {
         let mut history = self.history.lock().unwrap();
         for line in text.lines() {
             if !line.is_empty() {
-                let ts = chrono::Local::now().format("[%Y-%m-%d %H:%M:%S]").to_string();
+                let ts = chrono::Local::now()
+                    .format("[%Y-%m-%d %H:%M:%S]")
+                    .to_string();
                 history.push(format!("{} {}", ts, line));
                 if history.len() > 5000 {
                     let drain = history.len() - 5000;
@@ -166,12 +168,14 @@ impl Multiplexer {
 
     /// Increment client count.
     pub fn add_client(&self) {
-        self.client_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.client_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Decrement client count.
     pub fn remove_client(&self) {
-        self.client_count.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        self.client_count
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Get client count.
@@ -181,7 +185,11 @@ impl Multiplexer {
 }
 
 /// Serial reader task — reads from serial port and feeds the multiplexer.
-pub async fn serial_reader(mux: Arc<Multiplexer>, device: String, baud: u32) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn serial_reader(
+    mux: Arc<Multiplexer>,
+    device: String,
+    baud: u32,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use tokio_serial::SerialPortBuilderExt;
     let mut serial = tokio_serial::new(&device, baud).open_native_async()?;
     let mut buf = [0u8; 4096];
@@ -328,7 +336,11 @@ mod tests {
             mux.process_serial_data(data.as_bytes());
         }
         let history = mux.get_history();
-        assert!(history.len() <= 5000, "history should be capped at 5000, got {}", history.len());
+        assert!(
+            history.len() <= 5000,
+            "history should be capped at 5000, got {}",
+            history.len()
+        );
     }
 
     #[test]
@@ -339,7 +351,11 @@ mod tests {
 
         let hm = mux.heatmap.lock().unwrap();
         let norm = hm.normalized();
-        let max = norm.iter().flat_map(|r| r.iter()).copied().fold(0.0f32, f32::max);
+        let max = norm
+            .iter()
+            .flat_map(|r| r.iter())
+            .copied()
+            .fold(0.0f32, f32::max);
         assert!((max - 1.0).abs() < 0.01, "max should be ~1.0, got {max}");
     }
 
@@ -368,7 +384,11 @@ mod tests {
         // Second note — perfect fifth, should be consonant
         mux.process_serial_data(b"F:660.0\n");
         let msg2 = rx.try_recv().unwrap();
-        assert!(msg2.consonance > 0.0, "fifth should have positive consonance: {}", msg2.consonance);
+        assert!(
+            msg2.consonance > 0.0,
+            "fifth should have positive consonance: {}",
+            msg2.consonance
+        );
     }
 
     #[test]
@@ -384,7 +404,7 @@ mod tests {
     fn test_client_count_wraps() {
         let mux = Arc::new(Multiplexer::new("test".to_string(), None, 115200));
         mux.remove_client(); // remove without add — wraps (usize behavior)
-        // Just verify it doesn't panic
+                             // Just verify it doesn't panic
     }
 
     #[test]

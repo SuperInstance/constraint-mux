@@ -47,8 +47,12 @@ fn test_consonance_message_framed() {
 fn test_mux_message_json_roundtrip() {
     let msgs = vec![
         MuxMessage::Hello,
-        MuxMessage::ConsonanceSubscribe { min_score: Some(0.5) },
-        MuxMessage::HeatmapUpdate { data: vec![vec![0.1], vec![0.2]] },
+        MuxMessage::ConsonanceSubscribe {
+            min_score: Some(0.5),
+        },
+        MuxMessage::HeatmapUpdate {
+            data: vec![vec![0.1], vec![0.2]],
+        },
     ];
     for msg in msgs {
         let json = serde_json::to_vec(&msg).unwrap();
