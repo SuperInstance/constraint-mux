@@ -286,6 +286,10 @@ async fn handle_axum_ws(socket: WebSocket, mux: Arc<Multiplexer>, alias: String)
                             break;
                         }
                     }
+                    // Behind: the oldest messages are gone, carry on with the rest.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!("dashboard client lagged {} messages", n);
+                    }
                     Err(_) => break,
                 }
             }
@@ -305,6 +309,10 @@ async fn handle_axum_ws(socket: WebSocket, mux: Arc<Multiplexer>, alias: String)
                         if sender.send(Message::Text(json.into())).await.is_err() {
                             break;
                         }
+                    }
+                    // Behind: the oldest messages are gone, carry on with the rest.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!("dashboard client lagged {} messages", n);
                     }
                     Err(_) => break,
                 }
