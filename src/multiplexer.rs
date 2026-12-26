@@ -247,9 +247,17 @@ impl Multiplexer {
     /// Decrement client count.
     pub fn remove_client(&self) {
         let relaxed = std::sync::atomic::Ordering::Relaxed;
-        let _ = self
-            .client_count
-            .fetch_update(relaxed, relaxed, |n| n.checked_sub(1));
+        let mut n = self.client_count.load(relaxed);
+        // Never below zero.
+        while n > 0 {
+            match self
+                .client_count
+                .compare_exchange_weak(n, n - 1, relaxed, relaxed)
+            {
+                Ok(_) => break,
+                Err(now) => n = now,
+            }
+        }
     }
 
     /// Get client count.
